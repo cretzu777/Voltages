@@ -3,8 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Monitorizare ESP32</title>
-    <script src="https://unpkg.com"></script>
+    <title>Decodor Telemetrie HEX</title>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -13,16 +12,18 @@
             display: flex;
             justify-content: center;
             align-items: center;
-            height: 100vh;
+            min-height: 100vh;
             margin: 0;
+            padding: 16px;
+            box-sizing: border-box;
         }
         .card {
             background-color: #1e293b;
-            padding: 35px;
+            padding: 26px;
             border-radius: 16px;
             box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
-            text-align: center;
-            width: 320px;
+            width: 100%;
+            max-width: 390px;
             border: 1px solid #334155;
         }
         .status {
@@ -33,63 +34,164 @@
             font-weight: bold;
             background-color: #334155;
             color: #fbbf24;
-            margin-bottom: 20px;
+            margin-bottom: 16px;
         }
-        .titlu {
-            font-size: 14px;
+        .sectiune {
+            font-size: 12px;
             color: #94a3b8;
             text-transform: uppercase;
             letter-spacing: 1px;
+            margin: 14px 0 8px;
         }
-        .valoare {
-            font-size: 52px;
-            font-weight: bold;
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 8px;
+        }
+        .item {
+            background-color: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 10px;
+            padding: 10px;
+        }
+        .item span {
+            display: block;
+            font-size: 11px;
+            color: #94a3b8;
+        }
+        .item strong {
+            font-size: 18px;
             color: #38bdf8;
-            margin: 15px 0;
+        }
+        .hex-raw {
+            margin-top: 14px;
+            font-family: monospace;
+            font-size: 11px;
+            color: #94a3b8;
+            word-break: break-all;
+            background: #0f172a;
+            padding: 8px;
+            border-radius: 8px;
+            border: 1px solid #334155;
         }
         .timp {
             font-size: 12px;
             color: #64748b;
+            margin-top: 14px;
+            text-align: center;
         }
     </style>
 </head>
 <body>
-
     <div class="card">
-        <div id="status" class="status">Se conectează...</div>
-        <div class="titlu">Informație ESP32</div>
-        <div id="valoare-esp" class="valoare">--</div>
+        <div id="status" class="status">Se încarcă...</div>
+
+        <div class="sectiune">Tensiuni (4 canale)</div>
+        <div class="grid" id="tensiuni-grid"></div>
+
+        <div class="sectiune">Temperaturi (5 senzori)</div>
+        <div class="grid" id="temperaturi-grid"></div>
+
+        <div class="hex-raw" id="hex-debug">HEX: --</div>
         <div id="ora-update" class="timp">Așteptare date...</div>
     </div>
 
     <script>
-        // Folosim un topic secret (schimbă câteva litere/cifre ca să fie doar al tău)
-        const topic = 'esp32_ro_94827165_secret/date';
+        const firebaseUrl = 'https://telemetrie-sim-default-rtdb.europe-west1.firebasedatabase.app/.json';
+        const XOR_KEY = [0x5A, 0xA5, 0x3C, 0xC3];
 
-        // Server public gratuit, fără cont și fără card
-        const client = mqtt.connect('wss://broker.emqx.io:8084/mqtt');
+        function hexToBytes(hex) {
+            const clean = hex.trim().replace(/[^0-9a-fA-F]/g, '');
+            if (clean.length % 2 !== 0) throw new Error('Lungime HEX invalidă');
+            const out = new Uint8Array(clean.length / 2);
+            for (let i = 0; i < out.length; i++) {
+                out[i] = parseInt(clean.substr(i * 2, 2), 16);
+            }
+            return out;
+        }
 
-        const statusEl = document.getElementById('status');
-        const valoareEl = document.getElementById('valoare-esp');
-        const oraEl = document.getElementById('ora-update');
+        function decodePacket(hexStr) {
+            const enc = hexToBytes(hexStr);
+            if (enc.length !== 14) {
+                throw new Error('Pachetul trebuie să aibă 14 bytes, primit: ' + enc.length);
+            }
 
-        client.on('connect', () => {
-            statusEl.innerText = '● Conectat (Gratuit)';
-            statusEl.style.color = '#4ade80';
-            client.subscribe(topic);
-        });
+            const raw = new Uint8Array(14);
+            for (let i = 0; i < 14; i++) {
+                raw[i] = enc[i] ^ XOR_KEY[i % XOR_KEY.length];
+            }
 
-        client.on('message', (topicPrimit, mesaj) => {
-            valoareEl.innerText = mesaj.toString();
-            const acum = new Date();
-            oraEl.innerText = 'Actualizat la: ' + acum.toLocaleTimeString('ro-RO');
-        });
+            let chk = 0;
+            for (let i = 0; i < 13; i++) {
+                chk ^= raw[i];
+            }
+            if (chk !== raw[13]) {
+                throw new Error('Checksum invalid');
+            }
 
-        client.on('error', () => {
-            statusEl.innerText = '● Eroare rețea';
-            statusEl.style.color = '#f87171';
-        });
+            const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+            const timestamp = view.getUint32(0, true);
+
+            const v = [
+                (raw[4] / 10).toFixed(1),
+                (raw[5] / 10).toFixed(1),
+                (raw[6] / 10).toFixed(1),
+                (raw[7] / 10).toFixed(1)
+            ];
+
+            const t = [
+                view.getInt8(8),
+                view.getInt8(9),
+                view.getInt8(10),
+                view.getInt8(11),
+                view.getInt8(12)
+            ];
+
+            return { timestamp, v, t };
+        }
+
+        function randeazaGrid(id, valori, unitate) {
+            const el = document.getElementById(id);
+            el.innerHTML = valori.map((val, idx) =>
+                `<div class="item"><span>Canal ${idx + 1}</span><strong>${val} ${unitate}</strong></div>`
+            ).join('');
+        }
+
+        async function actualizeaza() {
+            const statusEl = document.getElementById('status');
+            const oraEl = document.getElementById('ora-update');
+            const hexEl = document.getElementById('hex-debug');
+
+            try {
+                const res = await fetch(firebaseUrl, { cache: 'no-store' });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const data = await res.json();
+
+                if (!data || !data.hex_packet) {
+                    statusEl.innerText = '● Lipsește hex_packet în Firebase';
+                    statusEl.style.color = '#fbbf24';
+                    return;
+                }
+
+                hexEl.innerText = 'HEX: ' + data.hex_packet;
+                const decoded = decodePacket(data.hex_packet);
+
+                randeazaGrid('tensiuni-grid', decoded.v, 'V');
+                randeazaGrid('temperaturi-grid', decoded.t, '°C');
+
+                const dt = new Date(decoded.timestamp * 1000);
+                statusEl.innerText = '● Decodat OK';
+                statusEl.style.color = '#4ade80';
+                oraEl.innerText = 'Timestamp pachet: ' + dt.toLocaleString('ro-RO');
+            } catch (err) {
+                statusEl.innerText = '● Eroare decodare/rețea';
+                statusEl.style.color = '#f87171';
+                oraEl.innerText = err.message;
+            }
+        }
+
+        actualizeaza();
+        setInterval(actualizeaza, 5000);
     </script>
-
 </body>
 </html>
