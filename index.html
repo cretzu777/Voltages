@@ -88,9 +88,10 @@
         }
         .timp {
             font-size: 12px;
-            color: #64748b;
+            color: #94a3b8;
             margin-top: 12px;
             text-align: center;
+            word-break: break-word;
         }
     </style>
 </head>
@@ -127,7 +128,7 @@
             return out;
         }
 
-        function decodePacket(hexStr) {
+        function decodePacket(hexStr, fallbackTs) {
             const enc = hexToBytes(hexStr);
             if (enc.length !== 15) throw new Error('Așteptat 15 bytes, primit: ' + enc.length);
 
@@ -136,17 +137,18 @@
 
             let chk = 0;
             for (let i = 0; i < 14; i++) chk ^= raw[i];
-            if (chk !== raw[14]) throw new Error('Checksum invalid');
+            const chkOk = chk === raw[14];
 
             const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-            const timestamp = view.getUint32(0, true);
+            const tsRaw = view.getUint32(0, true);
+            const timestamp = (tsRaw > 1000000000 && tsRaw < 4102444800) ? tsRaw : Number(fallbackTs);
             const v = [raw[4] / 10, raw[5] / 10, raw[6] / 10, raw[7] / 10];
             const t = [
                 view.getInt8(8), view.getInt8(9), view.getInt8(10),
                 view.getInt8(11), view.getInt8(12)
             ];
             const val10 = raw[13] / 10;
-            return { timestamp, v, t, val10 };
+            return { timestamp, v, t, val10, chkOk, chkCalc: chk, chkGot: raw[14] };
         }
         function randeaza10Valori(d) {
             const lista = [
@@ -238,16 +240,26 @@
 
                 if (!intrari.length) throw new Error('Nu există intrări timestamp : HEX');
 
-                const puncte = intrari.map(([_, hexStr]) => ({ hexStr, ...decodePacket(hexStr) }));
+                const puncte = intrari.map(([tsKey, hexStr]) => ({ hexStr, ...decodePacket(hexStr, tsKey) }));
                 const ultim = puncte[puncte.length - 1];
+                const invalide = puncte.filter(p => !p.chkOk);
 
                 hexEl.innerText = 'HEX: ' + ultim.hexStr;
                 randeaza10Valori(ultim);
                 randeazaGrafice(puncte);
 
-                statusEl.innerText = '● Decodat OK (' + puncte.length + ' puncte)';
-                statusEl.style.color = '#4ade80';
-                oraEl.innerText = 'Ultimul pachet: ' + new Date(ultim.timestamp * 1000).toLocaleString('ro-RO');
+                if (invalide.length === 0) {
+                    statusEl.innerText = '● Decodat OK (' + puncte.length + ' puncte)';
+                    statusEl.style.color = '#4ade80';
+                    oraEl.innerText = 'Ultimul pachet: ' + new Date(ultim.timestamp * 1000).toLocaleString('ro-RO');
+                } else {
+                    statusEl.innerText = '● Afișat cu ' + invalide.length + ' checksum diferit';
+                    statusEl.style.color = '#fbbf24';
+                    const diag = invalide.map(x =>
+                        `ts ${x.timestamp}: calc 0x${x.chkCalc.toString(16).toUpperCase().padStart(2,'0')} vs got 0x${x.chkGot.toString(16).toUpperCase().padStart(2,'0')}`
+                    ).join(' | ');
+                    oraEl.innerText = diag;
+                }
             } catch (err) {
                 statusEl.innerText = '● Eroare';
                 statusEl.style.color = '#f87171';
