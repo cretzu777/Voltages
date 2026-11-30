@@ -3,7 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Decodor Telemetrie HEX</title>
+    <title>Telemetrie 10 Valori & Grafice</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
     <style>
         body {
             font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
@@ -11,7 +12,7 @@
             color: #f8fafc;
             display: flex;
             justify-content: center;
-            align-items: center;
+            align-items: flex-start;
             min-height: 100vh;
             margin: 0;
             padding: 16px;
@@ -19,11 +20,11 @@
         }
         .card {
             background-color: #1e293b;
-            padding: 26px;
+            padding: 22px;
             border-radius: 16px;
             box-shadow: 0 10px 25px rgba(0, 0, 0, 0.5);
             width: 100%;
-            max-width: 390px;
+            max-width: 440px;
             border: 1px solid #334155;
         }
         .status {
@@ -34,7 +35,7 @@
             font-weight: bold;
             background-color: #334155;
             color: #fbbf24;
-            margin-bottom: 16px;
+            margin-bottom: 14px;
         }
         .sectiune {
             font-size: 12px;
@@ -52,7 +53,7 @@
             background-color: #0f172a;
             border: 1px solid #334155;
             border-radius: 10px;
-            padding: 10px;
+            padding: 9px 10px;
         }
         .item span {
             display: block;
@@ -60,11 +61,22 @@
             color: #94a3b8;
         }
         .item strong {
-            font-size: 18px;
+            font-size: 17px;
             color: #38bdf8;
         }
+        .grafic-box {
+            background-color: #0f172a;
+            border: 1px solid #334155;
+            border-radius: 12px;
+            padding: 10px;
+            margin-top: 10px;
+        }
+        canvas {
+            width: 100% !important;
+            height: 180px !important;
+        }
         .hex-raw {
-            margin-top: 14px;
+            margin-top: 12px;
             font-family: monospace;
             font-size: 11px;
             color: #94a3b8;
@@ -77,7 +89,7 @@
         .timp {
             font-size: 12px;
             color: #64748b;
-            margin-top: 14px;
+            margin-top: 12px;
             text-align: center;
         }
     </style>
@@ -86,22 +98,27 @@
     <div class="card">
         <div id="status" class="status">Se încarcă...</div>
 
-        <div class="sectiune">Tensiuni (4 canale)</div>
-        <div class="grid" id="tensiuni-grid"></div>
+        <div class="sectiune">Ultimele 10 valori</div>
+        <div class="grid" id="valori-grid"></div>
 
-        <div class="sectiune">Temperaturi (5 senzori)</div>
-        <div class="grid" id="temperaturi-grid"></div>
+        <div class="sectiune">Grafic Tensiuni & Canal 10</div>
+        <div class="grafic-box"><canvas id="chartVolt"></canvas></div>
+
+        <div class="sectiune">Grafic Temperaturi (5 senzori)</div>
+        <div class="grafic-box"><canvas id="chartTemp"></canvas></div>
 
         <div class="hex-raw" id="hex-debug">HEX: --</div>
         <div id="ora-update" class="timp">Așteptare date...</div>
     </div>
 
     <script>
-        const firebaseUrl = 'https://telemetrie-sim-default-rtdb.europe-west1.firebasedatabase.app/.json';
+        const dbUrl = 'https://telemetrie-sim-default-rtdb.europe-west1.firebasedatabase.app/.json';
         const XOR_KEY = [0x5A, 0xA5, 0x3C, 0xC3];
+        let chartVolt = null;
+        let chartTemp = null;
 
         function hexToBytes(hex) {
-            const clean = hex.trim().replace(/[^0-9a-fA-F]/g, '');
+            const clean = String(hex).trim().replace(/[^0-9a-fA-F]/g, '');
             if (clean.length % 2 !== 0) throw new Error('Lungime HEX invalidă');
             const out = new Uint8Array(clean.length / 2);
             for (let i = 0; i < out.length; i++) {
@@ -112,79 +129,127 @@
 
         function decodePacket(hexStr) {
             const enc = hexToBytes(hexStr);
-            if (enc.length !== 14) {
-                throw new Error('Pachetul trebuie să aibă 14 bytes, primit: ' + enc.length);
-            }
+            if (enc.length !== 15) throw new Error('Așteptat 15 bytes, primit: ' + enc.length);
 
-            const raw = new Uint8Array(14);
-            for (let i = 0; i < 14; i++) {
-                raw[i] = enc[i] ^ XOR_KEY[i % XOR_KEY.length];
-            }
+            const raw = new Uint8Array(15);
+            for (let i = 0; i < 15; i++) raw[i] = enc[i] ^ XOR_KEY[i % XOR_KEY.length];
 
             let chk = 0;
-            for (let i = 0; i < 13; i++) {
-                chk ^= raw[i];
-            }
-            if (chk !== raw[13]) {
-                throw new Error('Checksum invalid');
-            }
+            for (let i = 0; i < 14; i++) chk ^= raw[i];
+            if (chk !== raw[14]) throw new Error('Checksum invalid');
 
             const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
             const timestamp = view.getUint32(0, true);
-
-            const v = [
-                (raw[4] / 10).toFixed(1),
-                (raw[5] / 10).toFixed(1),
-                (raw[6] / 10).toFixed(1),
-                (raw[7] / 10).toFixed(1)
-            ];
-
+            const v = [raw[4] / 10, raw[5] / 10, raw[6] / 10, raw[7] / 10];
             const t = [
-                view.getInt8(8),
-                view.getInt8(9),
-                view.getInt8(10),
-                view.getInt8(11),
-                view.getInt8(12)
+                view.getInt8(8), view.getInt8(9), view.getInt8(10),
+                view.getInt8(11), view.getInt8(12)
             ];
-
-            return { timestamp, v, t };
+            const val10 = raw[13] / 10;
+            return { timestamp, v, t, val10 };
+        }
+        function randeaza10Valori(d) {
+            const lista = [
+                { eticheta: 'V1 (Canal 1)', val: d.v[0].toFixed(1) + ' V' },
+                { eticheta: 'V2 (Canal 2)', val: d.v[1].toFixed(1) + ' V' },
+                { eticheta: 'V3 (Canal 3)', val: d.v[2].toFixed(1) + ' V' },
+                { eticheta: 'V4 (Canal 4)', val: d.v[3].toFixed(1) + ' V' },
+                { eticheta: 'T1 (Senzor 1)', val: d.t[0] + ' °C' },
+                { eticheta: 'T2 (Senzor 2)', val: d.t[1] + ' °C' },
+                { eticheta: 'T3 (Senzor 3)', val: d.t[2] + ' °C' },
+                { eticheta: 'T4 (Senzor 4)', val: d.t[3] + ' °C' },
+                { eticheta: 'T5 (Senzor 5)', val: d.t[4] + ' °C' },
+                { eticheta: 'Val 10 (Canal 10)', val: d.val10.toFixed(1) }
+            ];
+            document.getElementById('valori-grid').innerHTML = lista.map(x =>
+                `<div class="item"><span>${x.eticheta}</span><strong>${x.val}</strong></div>`
+            ).join('');
         }
 
-        function randeazaGrid(id, valori, unitate) {
-            const el = document.getElementById(id);
-            el.innerHTML = valori.map((val, idx) =>
-                `<div class="item"><span>Canal ${idx + 1}</span><strong>${val} ${unitate}</strong></div>`
-            ).join('');
+        function actualizeazaGrafic(instanta, canvasId, labels, serii) {
+            if (!instanta) {
+                const ctx = document.getElementById(canvasId).getContext('2d');
+                return new Chart(ctx, {
+                    type: 'line',
+                    data: { labels, datasets: serii },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        animation: false,
+                        plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 10, font: { size: 10 } } } },
+                        scales: {
+                            x: { ticks: { color: '#94a3b8', font: { size: 9 } }, grid: { color: '#1e293b' } },
+                            y: { ticks: { color: '#94a3b8', font: { size: 10 } }, grid: { color: '#334155' } }
+                        }
+                    }
+                });
+            }
+            instanta.data.labels = labels;
+            instanta.data.datasets = serii;
+            instanta.update();
+            return instanta;
+        }
+
+        function randeazaGrafice(puncte) {
+            const labels = puncte.map(p => new Date(p.timestamp * 1000).toLocaleTimeString('ro-RO', { hour: '2-digit', minute: '2-digit' }));
+            const culori = ['#38bdf8', '#4ade80', '#fbbf24', '#c084fc', '#fb7185'];
+
+            const seriiVolt = [0, 1, 2, 3].map((idx, k) => ({
+                label: 'V' + (idx + 1),
+                data: puncte.map(p => p.v[idx]),
+                borderColor: culori[k],
+                tension: 0.25,
+                pointRadius: 2
+            }));
+            seriiVolt.push({
+                label: 'Val10',
+                data: puncte.map(p => p.val10),
+                borderColor: '#f97316',
+                borderDash: [4, 3],
+                tension: 0.25,
+                pointRadius: 2
+            });
+
+            const seriiTemp = [0, 1, 2, 3, 4].map((idx, k) => ({
+                label: 'T' + (idx + 1),
+                data: puncte.map(p => p.t[idx]),
+                borderColor: culori[k],
+                tension: 0.25,
+                pointRadius: 2
+            }));
+
+            chartVolt = actualizeazaGrafic(chartVolt, 'chartVolt', labels, seriiVolt);
+            chartTemp = actualizeazaGrafic(chartTemp, 'chartTemp', labels, seriiTemp);
         }
 
         async function actualizeaza() {
             const statusEl = document.getElementById('status');
             const oraEl = document.getElementById('ora-update');
             const hexEl = document.getElementById('hex-debug');
-
             try {
-                const res = await fetch(firebaseUrl, { cache: 'no-store' });
+                const res = await fetch(dbUrl, { cache: 'no-store' });
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 const data = await res.json();
+                if (!data || typeof data !== 'object') throw new Error('Baza de date este goală');
 
-                if (!data || !data.hex_packet) {
-                    statusEl.innerText = '● Lipsește hex_packet în Firebase';
-                    statusEl.style.color = '#fbbf24';
-                    return;
-                }
+                const intrari = Object.entries(data)
+                    .filter(([k, v]) => /^\d+$/.test(k) && typeof v === 'string')
+                    .sort((a, b) => Number(a[0]) - Number(b[0]));
 
-                hexEl.innerText = 'HEX: ' + data.hex_packet;
-                const decoded = decodePacket(data.hex_packet);
+                if (!intrari.length) throw new Error('Nu există intrări timestamp : HEX');
 
-                randeazaGrid('tensiuni-grid', decoded.v, 'V');
-                randeazaGrid('temperaturi-grid', decoded.t, '°C');
+                const puncte = intrari.map(([_, hexStr]) => ({ hexStr, ...decodePacket(hexStr) }));
+                const ultim = puncte[puncte.length - 1];
 
-                const dt = new Date(decoded.timestamp * 1000);
-                statusEl.innerText = '● Decodat OK';
+                hexEl.innerText = 'HEX: ' + ultim.hexStr;
+                randeaza10Valori(ultim);
+                randeazaGrafice(puncte);
+
+                statusEl.innerText = '● Decodat OK (' + puncte.length + ' puncte)';
                 statusEl.style.color = '#4ade80';
-                oraEl.innerText = 'Timestamp pachet: ' + dt.toLocaleString('ro-RO');
+                oraEl.innerText = 'Ultimul pachet: ' + new Date(ultim.timestamp * 1000).toLocaleString('ro-RO');
             } catch (err) {
-                statusEl.innerText = '● Eroare decodare/rețea';
+                statusEl.innerText = '● Eroare';
                 statusEl.style.color = '#f87171';
                 oraEl.innerText = err.message;
             }
